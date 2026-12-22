@@ -308,7 +308,7 @@ struct NowPlayingView: View {
                     VStack(spacing: 28) {
                         info
                         scrubber
-                        transport
+                        transport()
                     }
                     .frame(maxWidth: 440)
                 }
@@ -320,7 +320,7 @@ struct NowPlayingView: View {
                     artwork(fitting: geo.size, landscape: false)
                     info
                     scrubber
-                    transport
+                    transport()
                     Spacer(minLength: 0)
                 }
                 .padding(32)
@@ -378,23 +378,24 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func lyricsLayout(in size: CGSize) -> some View {
-        if size.width > size.height, size.width >= 600 {
-            let tight = size.width < 700
+        if size.width > size.height, size.width >= 660 {
+            let tight = size.width < 760
             let tall = size.height >= 500
+            let controlsWidth = min(max(size.width * 0.42, 290), tall ? 380 : 340)
             HStack(spacing: tight ? 20 : 36) {
                 VStack(spacing: tall ? 20 : 14) {
                     Spacer(minLength: 0)
                     if tall {
-                        artwork(fitting: CGSize(width: size.width * 0.44, height: size.height), landscape: false)
+                        artwork(fitting: CGSize(width: controlsWidth, height: size.height), landscape: false)
                         info
                     } else {
                         compactHeader
                     }
                     scrubber
-                    transport
+                    transport(compact: controlsWidth < 360)
                     Spacer(minLength: 0)
                 }
-                .frame(maxWidth: min(size.width * 0.44, tall ? 380 : 340))
+                .frame(width: controlsWidth)
                 lyricsPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -409,7 +410,7 @@ struct NowPlayingView: View {
                 lyricsPane
                     .padding(.horizontal)
                 scrubber
-                transport
+                transport()
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)
@@ -576,29 +577,29 @@ struct NowPlayingView: View {
         .padding(.horizontal)
     }
 
-    private var transport: some View {
-        HStack(spacing: 36) {
+    private func transport(compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 20 : 36) {
             ShuffleButton()
             Button {
                 player.previous()
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.title)
+                    .font(compact ? .title2 : .title)
             }
             .accessibilityLabel("Previous Track")
             Button {
                 player.togglePlayPause()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 44))
-                    .frame(width: 52)
+                    .font(.system(size: compact ? 36 : 44))
+                    .frame(width: compact ? 44 : 52)
             }
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
             Button {
                 player.next()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.title)
+                    .font(compact ? .title2 : .title)
             }
             .accessibilityLabel("Next Track")
             RepeatButton()

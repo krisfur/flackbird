@@ -77,7 +77,10 @@ private struct SyncedLyricsScrollView: View, Equatable {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var manualScrollPause = false
+    @State private var needsResyncOnForeground = false
     @State private var resumeTask: Task<Void, Never>?
+    @State private var lastScrollOffset: CGFloat?
+    @State private var ignoreOffsetUntil = Date.distantPast
 
     /// Ignore the seek closure so the 10 Hz timeline only redraws this view when the
     /// active position actually transitions.
@@ -85,18 +88,16 @@ private struct SyncedLyricsScrollView: View, Equatable {
         lhs.lyrics == rhs.lyrics && lhs.position == rhs.position
     }
 
-    private var activeIndex: Int? {
-        if case let .line(index) = position {
-            return index
-        }
-        return nil
+    private var activeTime: TimeInterval? {
+        guard case let .line(index) = position, lyrics.lines.indices.contains(index) else { return nil }
+        return lyrics.lines[index].time
     }
 
     private var scrollTargetID: Int? {
         switch position {
         case .intro: lyrics.lines.first?.id
-        case let .line(index): index
-        case .instrumentalBreak, nil: nil
+        case let .line(index), let .instrumentalBreak(index): index
+        case nil: nil
         }
     }
 
@@ -110,7 +111,10 @@ private struct SyncedLyricsScrollView: View, Equatable {
                     .onChange(of: lyrics) {
                         resumeTask?.cancel()
                         manualScrollPause = false
+                        needsResyncOnForeground = false
+                        lastScrollOffset = nil
                         if let target = scrollTargetID ?? lyrics.lines.first?.id {
+                            ignoreOffsetUntil = Date().addingTimeInterval(0.2)
                             proxy.scrollTo(target, anchor: .center)
                         }
                     }
@@ -121,7 +125,13 @@ private struct SyncedLyricsScrollView: View, Equatable {
                     .onChange(of: scenePhase) { _, phase in
                         if phase == .background {
                             resumeTask?.cancel()
-                            manualScrollPause = false
+                            if manualScrollPause {
+                                manualScrollPause = false
+                                needsResyncOnForeground = true
+                            }
+                        } else if phase == .active, needsResyncOnForeground {
+                            needsResyncOnForeground = false
+                            scrollToTarget(using: proxy, animated: false)
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
@@ -151,45 +161,12 @@ private struct SyncedLyricsScrollView: View, Equatable {
 
     @ViewBuilder
     private func scrollView(verticalInset: CGFloat, proxy: ScrollViewProxy) -> some View {
-        let base = ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                ForEach(lyrics.lines) { line in
-                    if line.text.isEmpty {
-                        Spacer()
-                            .frame(height: 16)
-                            .id(line.id)
-                    } else {
-                        let isActive = line.id == activeIndex
-                        Button {
-                            guard let time = line.time else { return }
-                            resumeTask?.cancel()
-                            manualScrollPause = false
-                            onSeek(time)
-                            withAnimation(.easeInOut(duration: 0.35)) {
-                                proxy.scrollTo(line.id, anchor: .center)
-                            }
-                        } label: {
-                            Text(line.text)
-                                .font(.title3.weight(isActive ? .bold : .semibold))
-                                .foregroundStyle(isActive ? Color.primary : Color.secondary.opacity(0.55))
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .id(line.id)
-                        .animation(.easeOut(duration: 0.2), value: isActive)
-                        .accessibilityAddTraits(isActive ? .isSelected : [])
-                    }
-                }
-            }
-            .padding(.vertical, verticalInset)
-        }
-        .modifier(LyricsFadeMask())
-
         if #available(iOS 18.0, macOS 15.0, *) {
-            base.onScrollPhaseChange { _, newPhase in
+            ScrollView(.vertical, showsIndicators: false) {
+                linesStack(verticalInset: verticalInset, proxy: proxy)
+            }
+            .modifier(LyricsFadeMask())
+            .onScrollPhaseChange { _, newPhase in
                 switch newPhase {
                 case .interacting:
                     manualScrollPause = true
@@ -201,21 +178,69 @@ private struct SyncedLyricsScrollView: View, Equatable {
                 }
             }
         } else {
-            base.simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { _ in
-                        manualScrollPause = true
-                        resumeTask?.cancel()
+            ScrollView(.vertical, showsIndicators: false) {
+                linesStack(verticalInset: verticalInset, proxy: proxy)
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: ScrollOffsetKey.self,
+                                value: geo.frame(in: .named("lyricsScroll")).minY
+                            )
+                        }
                     }
-                    .onEnded { _ in
-                        scheduleAutoScrollResume(using: proxy)
-                    }
-            )
+            }
+            .coordinateSpace(name: "lyricsScroll")
+            .modifier(LyricsFadeMask())
+            .onPreferenceChange(ScrollOffsetKey.self) { offset in
+                defer { lastScrollOffset = offset }
+                guard let previous = lastScrollOffset, abs(offset - previous) > 1 else { return }
+                guard Date() >= ignoreOffsetUntil else { return }
+                manualScrollPause = true
+                scheduleAutoScrollResume(using: proxy)
+            }
         }
+    }
+
+    private func linesStack(verticalInset: CGFloat, proxy: ScrollViewProxy) -> some View {
+        LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(lyrics.lines) { line in
+                if line.text.isEmpty {
+                    Spacer()
+                        .frame(height: 16)
+                        .id(line.id)
+                } else {
+                    let isActive = activeTime != nil && line.time == activeTime
+                    Button {
+                        guard let time = line.time else { return }
+                        resumeTask?.cancel()
+                        manualScrollPause = false
+                        onSeek(time)
+                        ignoreOffsetUntil = Date().addingTimeInterval(0.55)
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(line.id, anchor: .center)
+                        }
+                    } label: {
+                        Text(line.text)
+                            .font(.title3.weight(isActive ? .bold : .semibold))
+                            .foregroundStyle(isActive ? Color.primary : Color.secondary.opacity(0.55))
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .id(line.id)
+                    .animation(.easeOut(duration: 0.2), value: isActive)
+                    .accessibilityAddTraits(isActive ? .isSelected : [])
+                }
+            }
+        }
+        .padding(.vertical, verticalInset)
     }
 
     private func scrollToTarget(using proxy: ScrollViewProxy, animated: Bool) {
         guard let target = scrollTargetID else { return }
+        ignoreOffsetUntil = Date().addingTimeInterval(animated ? 0.55 : 0.2)
         if animated {
             withAnimation(.easeInOut(duration: 0.35)) {
                 proxy.scrollTo(target, anchor: .center)
@@ -239,6 +264,14 @@ private struct SyncedLyricsScrollView: View, Equatable {
             manualScrollPause = false
             scrollToTarget(using: proxy, animated: true)
         }
+    }
+}
+
+private struct ScrollOffsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }
 

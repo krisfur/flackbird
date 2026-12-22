@@ -17,9 +17,9 @@ struct LyricsTests {
         #expect(lyrics.position(at: 27.09) == .line(0))
         #expect(lyrics.position(at: 31.88) == .line(0))
         #expect(lyrics.position(at: 31.89) == .line(1))
-        // Instrumental break is distinct from the opening intro so repeat-one can tell them apart.
-        #expect(lyrics.position(at: 40.00) == .instrumentalBreak)
-        #expect(lyrics.position(at: 49.99) == .instrumentalBreak)
+        // Instrumental break carries its line index so scroll can target it while staying distinct from intro.
+        #expect(lyrics.position(at: 40.00) == .instrumentalBreak(2))
+        #expect(lyrics.position(at: 49.99) == .instrumentalBreak(2))
         #expect(lyrics.position(at: 50.50) == .line(3))
         #expect(lyrics.position(at: .nan) == nil)
 
@@ -54,23 +54,31 @@ struct LyricsTests {
         #expect(lyrics.lines[4].time == 69.5)
     }
 
-    @Test func plainLyricsPreserveStanzasAndEmptyReturnsNil() throws {
-        let raw = "\n\nFirst verse line 1\nFirst verse line 2\n\n\n\nSecond verse\n\n"
+    @Test func plainLyricsPreserveSectionHeadersAndStanzas() throws {
+        let raw = "\n\n[Intro: Spoken]\nFirst verse line 1\n\n\n\n[Chorus: Artist]\nSecond verse\n\n"
         let lyrics = try #require(Lyrics.parse(raw))
         #expect(!lyrics.isSynced)
-        #expect(lyrics.lines.map(\.text) == ["First verse line 1", "First verse line 2", "", "Second verse"])
+        #expect(lyrics.lines.map(\.text) == [
+            "[Intro: Spoken]",
+            "First verse line 1",
+            "",
+            "[Chorus: Artist]",
+            "Second verse",
+        ])
         #expect(lyrics.activeLineIndex(at: 10) == nil)
 
         #expect(Lyrics.parse("   \n\r\n\t ") == nil)
-        #expect(Lyrics.parse("[ti:Only Header]\n[ar:Nobody]\n") == nil)
+        #expect(Lyrics.parse("[ti:Only Header]\n[ar:Nobody]\n[#comment]\n") == nil)
         #expect(Lyrics.parse("[00:10.00] \n[00:20.00] ") == nil)
     }
 
-    @Test func flacVorbisLyricsPreferenceAndOptOut() throws {
+    @Test func flacVorbisLyricsPreferenceDuplicateKeysAndOptOut() throws {
         let store = try TestStore()
         let entries = [
             Data("TITLE=Ballad".utf8),
             Data("UNSYNCEDLYRICS=Plain version".utf8),
+            Data("LYRICS=   \n  ".utf8),
+            Data("LYRICS=Plain lyrics first".utf8),
             Data("LYRICS=[00:05.00] Synced version".utf8),
         ]
         let file = try store.file("song.flac", data: flacWithComments(entries))
@@ -102,7 +110,8 @@ struct LyricsTests {
     @Test func mp3AndM4aEmbeddedLyrics() async throws {
         let store = try TestStore()
 
-        // Strip existing ID3v2 header from fixture MP3 and prepend one with a USLT frame.
+        // Strip existing ID3v2 header from fixture MP3 and prepend an ID3v2.4 header with two
+        // USLT frames (plain first, synced second) to verify multi-item lookup prefers synced.
         let mp3Source = try Data(contentsOf: fixture("tagged.mp3"))
         let mp3Audio: Data
         if mp3Source.starts(with: Data("ID3".utf8)), mp3Source.count >= 10 {
@@ -112,16 +121,22 @@ struct LyricsTests {
         } else {
             mp3Audio = mp3Source
         }
-        // ID3v2.3 USLT frame: encoding 3 (UTF-8), language "eng", empty descriptor + NUL, text.
-        let usltPayload = Data([3]) + Data("eng".utf8) + Data([0]) + Data("[00:01.00] Hello MP3".utf8)
-        let usltFrame = Data("USLT".utf8) + integer(usltPayload.count) + Data([0, 0]) + usltPayload
-        let syncsafe = Data([
-            UInt8((usltFrame.count >> 21) & 0x7F),
-            UInt8((usltFrame.count >> 14) & 0x7F),
-            UInt8((usltFrame.count >> 7) & 0x7F),
-            UInt8(usltFrame.count & 0x7F),
-        ])
-        let mp3URL = try store.file("lyrics.mp3", data: Data("ID3".utf8) + Data([3, 0, 0]) + syncsafe + usltFrame + mp3Audio)
+        func syncsafe(_ value: Int) -> Data {
+            Data([
+                UInt8((value >> 21) & 0x7F),
+                UInt8((value >> 14) & 0x7F),
+                UInt8((value >> 7) & 0x7F),
+                UInt8(value & 0x7F),
+            ])
+        }
+        func usltFrame(descriptor: String, text: String) -> Data {
+            // ID3v2.4 USLT: encoding 3 (UTF-8), language "eng", descriptor + NUL, text.
+            let payload = Data([3]) + Data("eng".utf8) + Data(descriptor.utf8) + Data([0]) + Data(text.utf8)
+            return Data("USLT".utf8) + syncsafe(payload.count) + Data([0, 0]) + payload
+        }
+        let frames = usltFrame(descriptor: "plain", text: "Plain MP3 lyrics")
+            + usltFrame(descriptor: "synced", text: "[00:01.00] Hello MP3")
+        let mp3URL = try store.file("lyrics.mp3", data: Data("ID3".utf8) + Data([4, 0, 0]) + syncsafe(frames.count) + frames + mp3Audio)
         let mp3Meta = await loadMetadata(from: mp3URL, includeArtwork: false, includeLyrics: true)
         #expect(mp3Meta.lyrics?.isSynced == true)
         #expect(mp3Meta.lyrics?.lines.first?.text == "Hello MP3")
@@ -172,6 +187,14 @@ struct LyricsTests {
         _ = try store.file("utf16.lrc", data: utf16Data)
         let utf16Loaded = await loadMetadata(from: utf16Flac, includeArtwork: false, includeLyrics: true)
         #expect(utf16Loaded.lyrics?.lines.first?.text == "Hello")
+
+        // Symlinked and uppercase .LRC sidecars both resolve cleanly.
+        let symlinkTarget = try store.file("shared/target.LRC", data: Data("[00:06.00] Linked lyric".utf8))
+        let linkedFlac = try store.file("linked.flac", data: flacWithComments([]))
+        let symlinkURL = store.root.appendingPathComponent("linked.LRC")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: symlinkTarget)
+        let linkedLoaded = await loadMetadata(from: linkedFlac, includeArtwork: false, includeLyrics: true)
+        #expect(linkedLoaded.lyrics?.lines.first?.text == "Linked lyric")
     }
 
     @Test @MainActor func livePlaybackTimeTracksTransportWhilePlaying() async throws {

@@ -86,9 +86,9 @@ enum FlacMetadata {
         guard let vendorLength = readLE32(), cursor + vendorLength <= block.count else { return }
         cursor += vendorLength
         guard let commentCount = readLE32() else { return }
-        var syncedLyrics: String?
-        var lyrics: String?
-        var unsyncedLyrics: String?
+        var syncedLyrics: [Lyrics?] = []
+        var lyrics: [Lyrics?] = []
+        var unsyncedLyrics: [Lyrics?] = []
         for _ in 0 ..< commentCount {
             guard let length = readLE32(), cursor + length <= block.count else { break }
             defer { cursor += length }
@@ -103,14 +103,14 @@ enum FlacMetadata {
             case "ALBUMARTIST": metadata.albumArtist = metadata.albumArtist ?? value
             case "TRACKNUMBER": metadata.trackNumber = metadata.trackNumber ?? leadingNumber(value)
             case "DISCNUMBER": metadata.discNumber = metadata.discNumber ?? leadingNumber(value)
-            case "SYNCEDLYRICS" where readLyrics: syncedLyrics = syncedLyrics ?? value
-            case "LYRICS" where readLyrics: lyrics = lyrics ?? value
-            case "UNSYNCEDLYRICS" where readLyrics: unsyncedLyrics = unsyncedLyrics ?? value
+            case "SYNCEDLYRICS" where readLyrics: syncedLyrics.append(Lyrics.parse(value))
+            case "LYRICS" where readLyrics: lyrics.append(Lyrics.parse(value))
+            case "UNSYNCEDLYRICS" where readLyrics: unsyncedLyrics.append(Lyrics.parse(value))
             default: break
             }
         }
         if readLyrics {
-            let parsed = Lyrics.preferred([syncedLyrics, lyrics, unsyncedLyrics].map { $0.flatMap(Lyrics.parse) })
+            let parsed = Lyrics.preferred(syncedLyrics + lyrics + unsyncedLyrics)
             metadata.lyrics = Lyrics.preferred([metadata.lyrics, parsed])
         }
     }

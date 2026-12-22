@@ -15,7 +15,7 @@ struct Lyrics: Hashable, Sendable {
     enum Position: Equatable, Sendable {
         case intro
         case line(Int)
-        case instrumentalBreak
+        case instrumentalBreak(Int)
     }
 
     let lines: [Line]
@@ -27,16 +27,27 @@ struct Lyrics: Hashable, Sendable {
         return valid.first(where: \.isSynced) ?? valid.first
     }
 
-    /// Reads a sibling `.lrc` file beside the audio file, if one exists.
+    /// Reads a sibling `.lrc` (or `.LRC`) file beside the audio file, if one exists.
     static func loadSidecar(for audioURL: URL) -> Lyrics? {
-        let sidecarURL = audioURL.deletingPathExtension().appendingPathExtension("lrc")
-        guard let values = try? sidecarURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true,
-              let size = values.fileSize, size > 0, size <= 1_048_576,
-              let data = try? Data(contentsOf: sidecarURL),
-              let raw = decodeText(data)
-        else { return nil }
-        return parse(raw)
+        let base = audioURL.deletingPathExtension()
+        for ext in ["lrc", "LRC"] {
+            let candidate = base.appendingPathExtension(ext)
+            guard let resolved = resolvedRegularFile(at: candidate),
+                  let size = try? resolved.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size > 0, size <= 1_048_576,
+                  let data = try? Data(contentsOf: resolved),
+                  let raw = decodeText(data)
+            else { continue }
+            return parse(raw)
+        }
+        return nil
+    }
+
+    private static func resolvedRegularFile(at url: URL) -> URL? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return nil }
+        guard values.isSymbolicLink == true else { return values.isRegularFile == true ? url : nil }
+        let target = url.resolvingSymlinksInPath()
+        return (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true ? target : nil
     }
 
     static func parse(_ raw: String) -> Lyrics? {
@@ -129,7 +140,7 @@ struct Lyrics: Hashable, Sendable {
             }
         }
         guard let match else { return .intro }
-        return lines[match].text.isEmpty ? .instrumentalBreak : .line(match)
+        return lines[match].text.isEmpty ? .instrumentalBreak(match) : .line(match)
     }
 
     /// Returns the index of the active lyric line at `time`, or nil during intros
@@ -154,15 +165,23 @@ struct Lyrics: Hashable, Sendable {
         return String(data: data, encoding: .isoLatin1)
     }
 
-    /// Matches LRC header tags such as `[ti:Title]` or `[offset:+500]`.
+    private static let metadataTagKeys: Set<String> = [
+        "ti", "ar", "al", "au", "lr", "length", "by", "offset", "re", "tool", "ve", "#",
+    ]
+
+    /// Matches standard LRC header tags such as `[ti:Title]` or `[offset:+500]`,
+    /// leaving plain-lyrics section headers like `[Chorus: Artist]` intact.
     private static func parseMetadataTag(_ line: String) -> (key: String, value: String)? {
         guard line.hasPrefix("["), line.hasSuffix("]") else { return nil }
         let inner = line.dropFirst().dropLast()
+        if inner.hasPrefix("#") {
+            return ("#", String(inner.dropFirst()).trimmingCharacters(in: .whitespaces))
+        }
         guard let colon = inner.firstIndex(of: ":") else { return nil }
-        let key = inner[..<colon]
-        guard !key.isEmpty, key.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "#") }) else { return nil }
+        let key = inner[..<colon].lowercased()
+        guard metadataTagKeys.contains(key) else { return nil }
         let value = inner[inner.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        return (key.lowercased(), value)
+        return (key, value)
     }
 
     private static func extractLeadingTimestamps(from line: String) -> ([TimeInterval], String) {
