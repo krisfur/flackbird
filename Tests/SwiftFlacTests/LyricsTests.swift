@@ -1,0 +1,142 @@
+import Foundation
+@testable import SwiftFlac
+import Testing
+
+struct LyricsTests {
+    @Test func syncedLrcParsingAndActiveLineLookup() throws {
+        let raw = "\u{FEFF}[ti:Open the Gate]\r\n[ar:Zach Bryan]\r\n[00:27.09] First line\r\n[00:31.89] Second line\r\n[00:40.00] \r\n[00:50.5] Third line\r\n"
+        let lyrics = try #require(Lyrics.parse(raw))
+        #expect(lyrics.isSynced)
+        #expect(lyrics.lines.map(\.text) == ["First line", "Second line", "", "Third line"])
+        #expect(lyrics.lines[0].time == 27.09)
+        #expect(lyrics.lines[3].time == 50.5)
+
+        #expect(lyrics.activeLineIndex(at: 0) == nil)
+        #expect(lyrics.activeLineIndex(at: 27.08) == nil)
+        #expect(lyrics.activeLineIndex(at: 27.09) == 0)
+        #expect(lyrics.activeLineIndex(at: 31.88) == 0)
+        #expect(lyrics.activeLineIndex(at: 31.89) == 1)
+        // Instrumental break clears the active line until singing resumes.
+        #expect(lyrics.activeLineIndex(at: 40.00) == nil)
+        #expect(lyrics.activeLineIndex(at: 49.99) == nil)
+        #expect(lyrics.activeLineIndex(at: 50.50) == 3)
+        #expect(lyrics.activeLineIndex(at: .nan) == nil)
+    }
+
+    @Test func stackedTimestampsOffsetAndEnhancedLrc() throws {
+        let raw = """
+        [offset:+500]
+        [00:00.20] Clamped to zero
+        [00:10.00][01:10.00] <00:10.00>Repeated <00:10.50>chorus <3
+        [00:30:25] Colon centiseconds
+        [00:20] Whole seconds
+        """
+        let lyrics = try #require(Lyrics.parse(raw))
+        #expect(lyrics.isSynced)
+        #expect(lyrics.lines.map(\.text) == [
+            "Clamped to zero",
+            "Repeated chorus <3",
+            "Whole seconds",
+            "Colon centiseconds",
+            "Repeated chorus <3",
+        ])
+        #expect(lyrics.lines[0].time == 0)
+        #expect(lyrics.lines[1].time == 9.5)
+        #expect(lyrics.lines[2].time == 19.5)
+        #expect(lyrics.lines[3].time == 29.75)
+        #expect(lyrics.lines[4].time == 69.5)
+    }
+
+    @Test func plainLyricsPreserveStanzasAndEmptyReturnsNil() throws {
+        let raw = "\n\nFirst verse line 1\nFirst verse line 2\n\n\n\nSecond verse\n\n"
+        let lyrics = try #require(Lyrics.parse(raw))
+        #expect(!lyrics.isSynced)
+        #expect(lyrics.lines.map(\.text) == ["First verse line 1", "First verse line 2", "", "Second verse"])
+        #expect(lyrics.activeLineIndex(at: 10) == nil)
+
+        #expect(Lyrics.parse("   \n\r\n\t ") == nil)
+        #expect(Lyrics.parse("[ti:Only Header]\n[ar:Nobody]\n") == nil)
+        #expect(Lyrics.parse("[00:10.00] \n[00:20.00] ") == nil)
+    }
+
+    @Test func flacVorbisLyricsPreferenceAndOptOut() throws {
+        let store = try TestStore()
+        let entries = [
+            Data("TITLE=Ballad".utf8),
+            Data("UNSYNCEDLYRICS=Plain version".utf8),
+            Data("LYRICS=[00:05.00] Synced version".utf8),
+        ]
+        let file = try store.file("song.flac", data: flacWithComments(entries))
+        let withLyrics = FlacMetadata.read(from: file)
+        #expect(withLyrics.lyrics?.isSynced == true)
+        #expect(withLyrics.lyrics?.lines.first?.text == "Synced version")
+
+        let withoutLyrics = FlacMetadata.read(from: file, readArtwork: false, readLyrics: false)
+        #expect(withoutLyrics.title == "Ballad")
+        #expect(withoutLyrics.lyrics == nil)
+    }
+
+    @Test func sidecarLrcResolutionAndPrecedence() async throws {
+        let store = try TestStore()
+        let plainFlac = try store.file("plain.flac", data: flacWithComments([Data("LYRICS=Plain embedded".utf8)]))
+        _ = try store.file("plain.lrc", data: Data("[00:02.00] Synced sidecar".utf8))
+
+        let skipped = await loadMetadata(from: plainFlac, includeArtwork: false, includeLyrics: false)
+        #expect(skipped.lyrics == nil)
+
+        let syncedWins = await loadMetadata(from: plainFlac, includeArtwork: false, includeLyrics: true)
+        #expect(syncedWins.lyrics?.isSynced == true)
+        #expect(syncedWins.lyrics?.lines.first?.text == "Synced sidecar")
+
+        // Synced embedded lyrics stay preferred over a plain sidecar file.
+        let syncedFlac = try store.file("synced.flac", data: flacWithComments([Data("LYRICS=[00:04.00] Synced embedded".utf8)]))
+        _ = try store.file("synced.lrc", data: Data("Plain sidecar".utf8))
+        let embeddedWins = await loadMetadata(from: syncedFlac, includeArtwork: false, includeLyrics: true)
+        #expect(embeddedWins.lyrics?.isSynced == true)
+        #expect(embeddedWins.lyrics?.lines.first?.text == "Synced embedded")
+
+        // Latin-1 and UTF-16 BOM sidecars decode cleanly without mojibake.
+        let latinFlac = try store.file("latin.flac", data: flacWithComments([]))
+        let latinData = try #require("[00:01.00] Café".data(using: .isoLatin1))
+        _ = try store.file("latin.lrc", data: latinData)
+        let latinLoaded = await loadMetadata(from: latinFlac, includeArtwork: false, includeLyrics: true)
+        #expect(latinLoaded.lyrics?.lines.first?.text == "Café")
+
+        let utf16Flac = try store.file("utf16.flac", data: flacWithComments([]))
+        let utf16Data = try #require("[00:03.00] Hello".data(using: .utf16))
+        _ = try store.file("utf16.lrc", data: utf16Data)
+        let utf16Loaded = await loadMetadata(from: utf16Flac, includeArtwork: false, includeLyrics: true)
+        #expect(utf16Loaded.lyrics?.lines.first?.text == "Hello")
+    }
+
+    @Test @MainActor func livePlaybackTimeTracksTransportWhilePlaying() async throws {
+        let store = try TestStore()
+        let transport = FakeTransport()
+        let player = testPlayer(store, transport: transport)
+        let tracks = testTracks(root: store.root)
+        player.play(tracks[0], in: tracks)
+        try await eventually { player.isPlaying }
+        transport.currentTime = 42.35
+        #expect(player.livePlaybackTime == 42.35)
+        player.togglePlayPause()
+        transport.currentTime = 99
+        #expect(player.livePlaybackTime == 42.35)
+    }
+
+    private func integer(_ value: Int, littleEndian: Bool = false) -> Data {
+        let bytes = (0 ..< 4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+        return Data(littleEndian ? bytes : bytes.reversed())
+    }
+
+    private func flacWithComments(_ entries: [Data]) -> Data {
+        var comments = integer(0, littleEndian: true) + integer(entries.count, littleEndian: true)
+        for entry in entries {
+            comments += integer(entry.count, littleEndian: true) + entry
+        }
+        var data = Data("fLaC".utf8)
+        data.append(4 | 0x80)
+        data += integer(comments.count).dropFirst()
+        data += comments
+        return data
+    }
+}

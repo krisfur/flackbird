@@ -70,6 +70,11 @@ final class PlayerController {
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
 
+    /// Live transport clock for synced lyrics; avoids waiting for the 0.5 s scrubber tick.
+    var livePlaybackTime: TimeInterval {
+        isPlaying ? player.currentTime : currentTime
+    }
+
     private let player: any PlaybackTransport
     private let defaults: UserDefaults
     private let systemIntegration: Bool

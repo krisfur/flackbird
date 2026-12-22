@@ -104,13 +104,14 @@ struct TrackMetadata: Equatable {
     var trackNumber: Int?
     var discNumber: Int?
     var artworkData: Data?
+    var lyrics: Lyrics?
 }
 
 func loadMetadata(for track: Track) async -> TrackMetadata {
-    await loadMetadata(from: track.url, includeArtwork: true)
+    await loadMetadata(from: track.url, includeArtwork: true, includeLyrics: true)
 }
 
-func loadMetadata(from url: URL, includeArtwork: Bool) async -> TrackMetadata {
+func loadMetadata(from url: URL, includeArtwork: Bool, includeLyrics: Bool = false) async -> TrackMetadata {
     var metadata = TrackMetadata()
     let asset = AVURLAsset(url: url)
     if let items = try? await asset.load(.commonMetadata) {
@@ -158,9 +159,25 @@ func loadMetadata(from url: URL, includeArtwork: Bool) async -> TrackMetadata {
                 break
             }
         }
+        if includeLyrics {
+            var embeddedCandidates: [Lyrics?] = []
+            for identifier in [AVMetadataIdentifier.iTunesMetadataLyrics, .id3MetadataUnsynchronizedLyric] {
+                if let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier).first,
+                   let value = try? await item.load(.stringValue)
+                {
+                    embeddedCandidates.append(Lyrics.parse(value))
+                }
+            }
+            if let assetLyrics = try? await asset.load(.lyrics) {
+                embeddedCandidates.append(Lyrics.parse(assetLyrics))
+            }
+            metadata.lyrics = Lyrics.preferred(embeddedCandidates)
+        }
+    } else if includeLyrics, let assetLyrics = try? await asset.load(.lyrics) {
+        metadata.lyrics = Lyrics.parse(assetLyrics)
     }
     if url.pathExtension.lowercased() == "flac" {
-        let flac = FlacMetadata.read(from: url, readArtwork: includeArtwork)
+        let flac = FlacMetadata.read(from: url, readArtwork: includeArtwork, readLyrics: includeLyrics)
         metadata.title = metadata.title ?? flac.title
         metadata.artist = metadata.artist ?? flac.artist
         metadata.album = metadata.album ?? flac.album
@@ -168,6 +185,11 @@ func loadMetadata(from url: URL, includeArtwork: Bool) async -> TrackMetadata {
         metadata.trackNumber = metadata.trackNumber ?? flac.trackNumber
         metadata.discNumber = metadata.discNumber ?? flac.discNumber
         metadata.artworkData = metadata.artworkData ?? flac.artworkData
+        metadata.lyrics = Lyrics.preferred([metadata.lyrics, flac.lyrics])
+    }
+    if includeLyrics {
+        let sidecar = Lyrics.loadSidecar(for: url)
+        metadata.lyrics = Lyrics.preferred([sidecar, metadata.lyrics])
     }
     return metadata
 }
