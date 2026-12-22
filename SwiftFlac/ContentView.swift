@@ -366,12 +366,17 @@ struct ContentView: View {
         /// Plays the demo track part way in, then opens the requested screen. Navigation waits a
         /// moment, as launch-time pushes are unreliable.
         private func applyScreenshot(_ screenshot: ScreenshotMode) {
-            guard !hasAppliedScreenshot,
-                  let album = library.albums.first(where: { $0.name == ScreenshotMode.album }),
-                  let first = album.tracks.first else { return }
+            guard !hasAppliedScreenshot else { return }
+            let target: (track: Track, queue: [Track])? = if let title = screenshot.trackTitle {
+                library.allTracks.first { $0.displayTitle == title }.map { ($0, library.allTracks) }
+            } else {
+                library.albums.first { $0.name == ScreenshotMode.album }
+                    .flatMap { album in album.tracks.first.map { ($0, album.tracks) } }
+            }
+            guard let target else { return }
             hasAppliedScreenshot = true
             player.libraryRoot = library.rootURL
-            player.play(first, in: album.tracks)
+            player.play(target.track, in: target.queue)
             let folder = library.playlists.first { $0.name == ScreenshotMode.folder }
             Task { @MainActor in
                 #if os(macOS)
@@ -381,11 +386,11 @@ struct ContentView: View {
                         .setFrame(NSRect(x: 120, y: 120, width: 1180, height: 740), display: true)
                 #endif
                 try? await Task.sleep(for: .seconds(1))
-                player.seek(to: ScreenshotMode.startTime)
+                player.seek(to: screenshot.startTime)
                 switch screenshot.screen {
                 case .library: mode = nil
                 case .albums, .search: mode = .albums
-                case .folder, .nowPlaying:
+                case .folder, .nowPlaying, .lyrics:
                     mode = .folders
                     // Changing mode resets the path, so push after it settles.
                     try? await Task.sleep(for: .milliseconds(600))
@@ -394,7 +399,7 @@ struct ContentView: View {
                 #if os(iOS)
                     screenshot.rotateIfNeeded()
                 #endif
-                guard screenshot.screen == .nowPlaying else { return }
+                guard screenshot.screen == .nowPlaying || screenshot.screen == .lyrics else { return }
                 try? await Task.sleep(for: .seconds(1))
                 #if os(macOS)
                     showingNowPlaying = true

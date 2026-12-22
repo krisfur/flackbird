@@ -4,7 +4,7 @@ import Foundation
 /// AVFoundation does not surface FLAC VORBIS_COMMENT or PICTURE blocks
 /// through common metadata, so this parses the container format directly.
 enum FlacMetadata {
-    static func read(from url: URL, readArtwork: Bool = true) -> TrackMetadata {
+    static func read(from url: URL, readArtwork: Bool = true, readLyrics: Bool = true) -> TrackMetadata {
         var metadata = TrackMetadata()
         guard let file = try? FileHandle(forReadingFrom: url) else { return metadata }
         defer { try? file.close() }
@@ -19,7 +19,7 @@ enum FlacMetadata {
             switch blockType {
             case 4: // VORBIS_COMMENT
                 guard let block = try? file.read(upToCount: length), block.count == length else { break loop }
-                parseVorbisComments(block, into: &metadata)
+                parseVorbisComments(block, readLyrics: readLyrics, into: &metadata)
             case 6 where readArtwork: // PICTURE
                 guard let block = try? file.read(upToCount: length), block.count == length else { break loop }
                 if let picture = parsePicture(block) {
@@ -74,7 +74,7 @@ enum FlacMetadata {
         return AudioQuality(format: "FLAC", bitDepth: bitDepth, sampleRate: sampleRate, kilobitsPerSecond: kilobits)
     }
 
-    private static func parseVorbisComments(_ block: Data, into metadata: inout TrackMetadata) {
+    private static func parseVorbisComments(_ block: Data, readLyrics: Bool, into metadata: inout TrackMetadata) {
         var cursor = 0
         func readLE32() -> Int? {
             guard cursor + 4 <= block.count else { return nil }
@@ -86,8 +86,11 @@ enum FlacMetadata {
         guard let vendorLength = readLE32(), cursor + vendorLength <= block.count else { return }
         cursor += vendorLength
         guard let commentCount = readLE32() else { return }
+        var syncedLyrics: [Lyrics?] = []
+        var lyrics: [Lyrics?] = []
+        var unsyncedLyrics: [Lyrics?] = []
         for _ in 0 ..< commentCount {
-            guard let length = readLE32(), cursor + length <= block.count else { return }
+            guard let length = readLE32(), cursor + length <= block.count else { break }
             defer { cursor += length }
             guard let comment = String(data: block[cursor ..< (cursor + length)], encoding: .utf8),
                   let separator = comment.firstIndex(of: "=") else { continue }
@@ -100,8 +103,15 @@ enum FlacMetadata {
             case "ALBUMARTIST": metadata.albumArtist = metadata.albumArtist ?? value
             case "TRACKNUMBER": metadata.trackNumber = metadata.trackNumber ?? leadingNumber(value)
             case "DISCNUMBER": metadata.discNumber = metadata.discNumber ?? leadingNumber(value)
+            case "SYNCEDLYRICS" where readLyrics: syncedLyrics.append(Lyrics.parse(value))
+            case "LYRICS" where readLyrics: lyrics.append(Lyrics.parse(value))
+            case "UNSYNCEDLYRICS" where readLyrics: unsyncedLyrics.append(Lyrics.parse(value))
             default: break
             }
+        }
+        if readLyrics {
+            let parsed = Lyrics.preferred(syncedLyrics + lyrics + unsyncedLyrics)
+            metadata.lyrics = Lyrics.preferred([metadata.lyrics, parsed])
         }
     }
 

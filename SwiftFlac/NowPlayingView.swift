@@ -272,10 +272,15 @@ struct NowPlayingView: View {
     @Environment(\.libraryNavigate) private var libraryNavigate
     @State private var dragFraction: Double?
     @State private var artwork: Image?
+    @State private var showingLyrics = false
     @State private var artworkMenu = GoToMenuController()
     @State private var infoMenu = GoToMenuController()
     @AppStorage("showAudioQuality") private var showAudioQuality = true
     @AppStorage(PlayerController.visualizerKey) private var showVisualizer = true
+
+    private var hasLyrics: Bool {
+        player.nowPlaying.lyrics != nil
+    }
 
     /// Matched on tags, the same way the library groups them: the playing
     /// track is not necessarily one of the deduplicated copies the album and
@@ -292,7 +297,9 @@ struct NowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            if geo.size.width > geo.size.height {
+            if showingLyrics {
+                lyricsLayout(in: geo.size)
+            } else if geo.size.width > geo.size.height {
                 // Landscape: artwork beside the controls instead of above them. A narrow detail
                 // column (the sidebar open in iPhone landscape) tightens the spacing so it fits.
                 let tight = geo.size.width < 700
@@ -301,7 +308,7 @@ struct NowPlayingView: View {
                     VStack(spacing: 28) {
                         info
                         scrubber
-                        transport
+                        transport()
                     }
                     .frame(maxWidth: 440)
                 }
@@ -313,7 +320,7 @@ struct NowPlayingView: View {
                     artwork(fitting: geo.size, landscape: false)
                     info
                     scrubber
-                    transport
+                    transport()
                     Spacer(minLength: 0)
                 }
                 .padding(32)
@@ -338,19 +345,138 @@ struct NowPlayingView: View {
             guard player.nowPlayingSource != nil else { return }
             artwork = artworkImage(from: player.nowPlaying.artworkData)
         }
+        #if DEBUG
+        .onAppear {
+            if ScreenshotMode.current?.screen == .lyrics {
+                showingLyrics = true
+            }
+        }
+        #endif
         #if os(macOS)
         // No AirPlay button: macOS's picker routes an AVPlayer, and the system Sound menu routes ours.
+        .overlay(alignment: .topTrailing) {
+            lyricsButton
+                .padding(14)
+        }
         .frame(minWidth: 420, minHeight: 540)
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                AirPlayButton()
-                    .frame(width: 28, height: 28)
+                HStack(spacing: 12) {
+                    lyricsButton
+                        .frame(width: 28, height: 28)
+                    AirPlayButton()
+                        .frame(width: 28, height: 28)
+                }
+                .padding(.horizontal, 8)
             }
         }
         #endif
+    }
+
+    @ViewBuilder
+    private func lyricsLayout(in size: CGSize) -> some View {
+        if size.width > size.height, size.width >= 660 {
+            let tight = size.width < 760
+            let tall = size.height >= 500
+            let controlsWidth = min(max(size.width * 0.42, 290), tall ? 380 : 340)
+            HStack(spacing: tight ? 20 : 36) {
+                VStack(spacing: tall ? 20 : 14) {
+                    Spacer(minLength: 0)
+                    if tall {
+                        artwork(fitting: CGSize(width: controlsWidth, height: size.height), landscape: false)
+                        info
+                    } else {
+                        compactHeader
+                    }
+                    scrubber
+                    transport(compact: controlsWidth < 360)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: controlsWidth)
+                lyricsPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .padding(tight ? 16 : 28)
+            .frame(width: size.width, height: size.height)
+        } else {
+            VStack(spacing: 16) {
+                compactHeader
+                #if os(macOS)
+                    .padding(.trailing, 36)
+                #endif
+                lyricsPane
+                    .padding(.horizontal)
+                scrubber
+                transport()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
+            .frame(width: size.width, height: size.height)
+        }
+    }
+
+    private var lyricsButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showingLyrics.toggle()
+            }
+        } label: {
+            #if os(iOS)
+                Image(systemName: showingLyrics ? "quote.bubble.fill" : "quote.bubble")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(showingLyrics ? Color.accentColor : Color.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            #else
+                ToggleIcon(
+                    systemName: showingLyrics ? "quote.bubble.fill" : "quote.bubble",
+                    active: showingLyrics,
+                    compact: true
+                )
+            #endif
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasLyrics && !showingLyrics)
+        .opacity(!hasLyrics && !showingLyrics ? 0.35 : 1)
+        .accessibilityLabel("Lyrics")
+        .accessibilityValue(showingLyrics ? "Shown" : (hasLyrics ? "Hidden" : "Unavailable"))
+        .keyboardShortcut("l", modifiers: .command)
+    }
+
+    private var lyricsPane: some View {
+        LyricsView(
+            lyrics: player.nowPlaying.lyrics,
+            isLoading: player.nowPlayingSource == nil,
+            isPlaying: player.isPlaying,
+            playbackTime: { player.livePlaybackTime },
+            scrubTime: dragFraction.map { $0 * player.duration },
+            onSeek: { player.seek(to: $0) }
+        )
+    }
+
+    private var compactHeader: some View {
+        goToTarget(infoMenu) {
+            HStack(spacing: 12) {
+                ArtworkView(image: artwork, size: 48, cornerRadius: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(player.displayTitle)
+                        .font(.headline)
+                        .lineLimit(1)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal)
     }
 
     private func artwork(fitting size: CGSize, landscape: Bool, tight: Bool = false) -> some View {
@@ -451,29 +577,29 @@ struct NowPlayingView: View {
         .padding(.horizontal)
     }
 
-    private var transport: some View {
-        HStack(spacing: 36) {
+    private func transport(compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 20 : 36) {
             ShuffleButton()
             Button {
                 player.previous()
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.title)
+                    .font(compact ? .title2 : .title)
             }
             .accessibilityLabel("Previous Track")
             Button {
                 player.togglePlayPause()
             } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 44))
-                    .frame(width: 52)
+                    .font(.system(size: compact ? 36 : 44))
+                    .frame(width: compact ? 44 : 52)
             }
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
             Button {
                 player.next()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.title)
+                    .font(compact ? .title2 : .title)
             }
             .accessibilityLabel("Next Track")
             RepeatButton()

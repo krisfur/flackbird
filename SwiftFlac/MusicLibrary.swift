@@ -403,7 +403,7 @@ enum LibraryScanner {
             // FLAC gets the fast header parser; other formats go through
             // AVFoundation, which understands their ID3/iTunes tags.
             let tags: TrackMetadata = if url.pathExtension.lowercased() == "flac" {
-                FlacMetadata.read(from: url, readArtwork: false)
+                FlacMetadata.read(from: url, readArtwork: false, readLyrics: false)
             } else {
                 await loadMetadata(from: url, includeArtwork: false)
             }

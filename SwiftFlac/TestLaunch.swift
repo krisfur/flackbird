@@ -34,21 +34,29 @@
     /// Uses its own wiped preferences and cache, so it never touches the real library or session.
     struct ScreenshotMode {
         enum Screen: String {
-            case library, albums, folder, nowPlaying = "nowplaying", search
+            case library, albums, folder, nowPlaying = "nowplaying", lyrics, search
         }
 
         static let album = "Blue Hour"
         static let folder = "Evening"
         static let searchQuery = "mira"
-        static let startTime: TimeInterval = 84
+        static let defaultStartTime: TimeInterval = 84
 
         let screen: Screen
         let landscape: Bool
+        let trackTitle: String?
+        let startTime: TimeInterval
 
         static let current: ScreenshotMode? = {
             let environment = ProcessInfo.processInfo.environment
             guard let screen = environment["SWIFTFLAC_SCREEN"].flatMap(Screen.init(rawValue:)) else { return nil }
-            return ScreenshotMode(screen: screen, landscape: environment["SWIFTFLAC_LANDSCAPE"] == "1")
+            let startTime = environment["SWIFTFLAC_TIME"].flatMap(TimeInterval.init) ?? defaultStartTime
+            return ScreenshotMode(
+                screen: screen,
+                landscape: environment["SWIFTFLAC_LANDSCAPE"] == "1",
+                trackTitle: environment["SWIFTFLAC_TRACK"],
+                startTime: startTime
+            )
         }()
 
         @MainActor
