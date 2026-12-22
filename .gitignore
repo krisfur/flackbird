@@ -2,7 +2,7 @@
 .build/
 build/
 project.xcworkspace/
-xcshareddata/xcodecloud/
+**/xcshareddata/xcodecloud/
 xcuserdata/
 *.xcuserstate
 Music/
