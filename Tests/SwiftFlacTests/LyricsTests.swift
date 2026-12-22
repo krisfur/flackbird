@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 @testable import SwiftFlac
 import Testing
@@ -80,6 +81,64 @@ struct LyricsTests {
         let withoutLyrics = FlacMetadata.read(from: file, readArtwork: false, readLyrics: false)
         #expect(withoutLyrics.title == "Ballad")
         #expect(withoutLyrics.lyrics == nil)
+    }
+
+    @Test func flacLyricsSurviveTruncatedTrailingComment() throws {
+        let store = try TestStore()
+        let first = Data("LYRICS=[00:05.00] Kept line".utf8)
+        var comments = integer(0, littleEndian: true) + integer(2, littleEndian: true)
+        comments += integer(first.count, littleEndian: true) + first
+        comments += integer(1000, littleEndian: true) // truncated second entry
+        var data = Data("fLaC".utf8)
+        data.append(4 | 0x80)
+        data += integer(comments.count).dropFirst()
+        data += comments
+        let file = try store.file("truncated.flac", data: data)
+        let tags = FlacMetadata.read(from: file)
+        #expect(tags.lyrics?.isSynced == true)
+        #expect(tags.lyrics?.lines.first?.text == "Kept line")
+    }
+
+    @Test func mp3AndM4aEmbeddedLyrics() async throws {
+        let store = try TestStore()
+
+        // Strip existing ID3v2 header from fixture MP3 and prepend one with a USLT frame.
+        let mp3Source = try Data(contentsOf: fixture("tagged.mp3"))
+        let mp3Audio: Data
+        if mp3Source.starts(with: Data("ID3".utf8)), mp3Source.count >= 10 {
+            let tagSize = (Int(mp3Source[6]) << 21) | (Int(mp3Source[7]) << 14)
+                | (Int(mp3Source[8]) << 7) | Int(mp3Source[9])
+            mp3Audio = mp3Source.dropFirst(10 + tagSize)
+        } else {
+            mp3Audio = mp3Source
+        }
+        // ID3v2.3 USLT frame: encoding 3 (UTF-8), language "eng", empty descriptor + NUL, text.
+        let usltPayload = Data([3]) + Data("eng".utf8) + Data([0]) + Data("[00:01.00] Hello MP3".utf8)
+        let usltFrame = Data("USLT".utf8) + integer(usltPayload.count) + Data([0, 0]) + usltPayload
+        let syncsafe = Data([
+            UInt8((usltFrame.count >> 21) & 0x7F),
+            UInt8((usltFrame.count >> 14) & 0x7F),
+            UInt8((usltFrame.count >> 7) & 0x7F),
+            UInt8(usltFrame.count & 0x7F),
+        ])
+        let mp3URL = try store.file("lyrics.mp3", data: Data("ID3".utf8) + Data([3, 0, 0]) + syncsafe + usltFrame + mp3Audio)
+        let mp3Meta = await loadMetadata(from: mp3URL, includeArtwork: false, includeLyrics: true)
+        #expect(mp3Meta.lyrics?.isSynced == true)
+        #expect(mp3Meta.lyrics?.lines.first?.text == "Hello MP3")
+        #expect(await loadMetadata(from: mp3URL, includeArtwork: false, includeLyrics: false).lyrics == nil)
+
+        // Export fixture M4A with an iTunes ©lyr metadata item via AVAssetExportSession.
+        let m4aURL = store.root.appendingPathComponent("lyrics.m4a")
+        let asset = try AVURLAsset(url: fixture("tagged.m4a"))
+        let exporter = try #require(AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough))
+        let item = AVMutableMetadataItem()
+        item.identifier = .iTunesMetadataLyrics
+        item.value = "[00:02.00] Hello M4A" as NSString
+        exporter.metadata = [item]
+        try await exporter.export(to: m4aURL, as: .m4a)
+        let m4aMeta = await loadMetadata(from: m4aURL, includeArtwork: false, includeLyrics: true)
+        #expect(m4aMeta.lyrics?.isSynced == true)
+        #expect(m4aMeta.lyrics?.lines.first?.text == "Hello M4A")
     }
 
     @Test func sidecarLrcResolutionAndPrecedence() async throws {

@@ -162,10 +162,10 @@ func loadMetadata(from url: URL, includeArtwork: Bool, includeLyrics: Bool = fal
         if includeLyrics, url.pathExtension.lowercased() != "flac" {
             var embeddedCandidates: [Lyrics?] = []
             for identifier in [AVMetadataIdentifier.iTunesMetadataLyrics, .id3MetadataUnsynchronizedLyric] {
-                if let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier).first,
-                   let value = try? await item.load(.stringValue)
-                {
-                    embeddedCandidates.append(Lyrics.parse(value))
+                for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier) {
+                    if let value = try? await item.load(.stringValue) {
+                        embeddedCandidates.append(Lyrics.parse(value))
+                    }
                 }
             }
             if embeddedCandidates.allSatisfy({ $0 == nil }), let assetLyrics = try? await asset.load(.lyrics) {

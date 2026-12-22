@@ -90,7 +90,7 @@ enum FlacMetadata {
         var lyrics: String?
         var unsyncedLyrics: String?
         for _ in 0 ..< commentCount {
-            guard let length = readLE32(), cursor + length <= block.count else { return }
+            guard let length = readLE32(), cursor + length <= block.count else { break }
             defer { cursor += length }
             guard let comment = String(data: block[cursor ..< (cursor + length)], encoding: .utf8),
                   let separator = comment.firstIndex(of: "=") else { continue }
