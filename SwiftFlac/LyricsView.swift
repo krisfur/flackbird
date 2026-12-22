@@ -12,26 +12,24 @@ struct LyricsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Group {
-            if let lyrics {
-                if lyrics.isSynced {
-                    syncedContent(for: lyrics)
-                } else {
-                    plainContent(for: lyrics)
-                }
-            } else if !isLoading {
-                VStack(spacing: 8) {
-                    Image(systemName: "quote.bubble")
-                        .font(.title2)
-                        .foregroundStyle(.tertiary)
-                    Text("No Lyrics")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        if let lyrics {
+            if lyrics.isSynced {
+                syncedContent(for: lyrics)
             } else {
-                Color.clear
+                plainContent(for: lyrics)
             }
+        } else if !isLoading {
+            VStack(spacing: 8) {
+                Image(systemName: "quote.bubble")
+                    .font(.title2)
+                    .foregroundStyle(.tertiary)
+                Text("No Lyrics")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Color.clear
         }
     }
 
@@ -41,9 +39,10 @@ struct LyricsView: View {
             let currentTime = scrubTime ?? playbackTime()
             SyncedLyricsScrollView(
                 lyrics: lyrics,
-                activeIndex: lyrics.activeLineIndex(at: currentTime),
+                position: lyrics.position(at: currentTime),
                 onSeek: onSeek
             )
+            .equatable()
         }
     }
 
@@ -66,40 +65,66 @@ struct LyricsView: View {
             .padding(.top, 20)
             .padding(.bottom, 36)
         }
-        .lyricsFadeMask()
+        .modifier(LyricsFadeMask())
     }
 }
 
-private struct SyncedLyricsScrollView: View {
+private struct SyncedLyricsScrollView: View, Equatable {
     let lyrics: Lyrics
-    let activeIndex: Int?
+    let position: Lyrics.Position?
     let onSeek: (TimeInterval) -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var manualScrollPause = false
     @State private var resumeTask: Task<Void, Never>?
+
+    /// Ignore the seek closure so the 10 Hz timeline only redraws this view when the
+    /// active position actually transitions.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.lyrics == rhs.lyrics && lhs.position == rhs.position
+    }
+
+    private var activeIndex: Int? {
+        if case let .line(index) = position {
+            return index
+        }
+        return nil
+    }
+
+    private var scrollTargetID: Int? {
+        switch position {
+        case .intro: lyrics.lines.first?.id
+        case let .line(index): index
+        case .instrumentalBreak, nil: nil
+        }
+    }
 
     var body: some View {
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 scrollView(verticalInset: max(24, geo.size.height * 0.35), proxy: proxy)
                     .onAppear {
-                        scrollToActive(using: proxy, animated: false)
+                        scrollToTarget(using: proxy, animated: false)
                     }
                     .onChange(of: lyrics) {
                         resumeTask?.cancel()
                         manualScrollPause = false
-                        if let target = activeIndex ?? lyrics.lines.first?.id {
+                        if let target = scrollTargetID ?? lyrics.lines.first?.id {
                             proxy.scrollTo(target, anchor: .center)
                         }
                     }
-                    .onChange(of: activeIndex) { _, newIndex in
-                        guard !manualScrollPause, let newIndex else { return }
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            proxy.scrollTo(newIndex, anchor: .center)
+                    .onChange(of: position) { _, _ in
+                        guard !manualScrollPause else { return }
+                        scrollToTarget(using: proxy, animated: true)
+                    }
+                    .onChange(of: scenePhase) { _, phase in
+                        if phase == .background {
+                            resumeTask?.cancel()
+                            manualScrollPause = false
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if manualScrollPause, activeIndex != nil {
+                        if manualScrollPause, scrollTargetID != nil {
                             Button {
                                 resumeAutoScroll(using: proxy)
                             } label: {
@@ -160,7 +185,7 @@ private struct SyncedLyricsScrollView: View {
             }
             .padding(.vertical, verticalInset)
         }
-        .lyricsFadeMask()
+        .modifier(LyricsFadeMask())
 
         if #available(iOS 18.0, macOS 15.0, *) {
             base.onScrollPhaseChange { _, newPhase in
@@ -188,21 +213,21 @@ private struct SyncedLyricsScrollView: View {
         }
     }
 
-    private func scrollToActive(using proxy: ScrollViewProxy, animated: Bool) {
-        guard let activeIndex else { return }
+    private func scrollToTarget(using proxy: ScrollViewProxy, animated: Bool) {
+        guard let target = scrollTargetID else { return }
         if animated {
             withAnimation(.easeInOut(duration: 0.35)) {
-                proxy.scrollTo(activeIndex, anchor: .center)
+                proxy.scrollTo(target, anchor: .center)
             }
         } else {
-            proxy.scrollTo(activeIndex, anchor: .center)
+            proxy.scrollTo(target, anchor: .center)
         }
     }
 
     private func resumeAutoScroll(using proxy: ScrollViewProxy) {
         resumeTask?.cancel()
         manualScrollPause = false
-        scrollToActive(using: proxy, animated: true)
+        scrollToTarget(using: proxy, animated: true)
     }
 
     private func scheduleAutoScrollResume(using proxy: ScrollViewProxy) {
@@ -211,14 +236,14 @@ private struct SyncedLyricsScrollView: View {
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
             manualScrollPause = false
-            scrollToActive(using: proxy, animated: true)
+            scrollToTarget(using: proxy, animated: true)
         }
     }
 }
 
-extension View {
-    fileprivate func lyricsFadeMask() -> some View {
-        mask(
+private struct LyricsFadeMask: ViewModifier {
+    func body(content: Content) -> some View {
+        content.mask(
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0),

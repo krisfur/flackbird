@@ -10,6 +10,14 @@ struct Lyrics: Equatable, Sendable {
         let text: String
     }
 
+    /// Where playback sits in synced lyrics, distinguishing the opening intro
+    /// from mid-song instrumental breaks.
+    enum Position: Equatable, Sendable {
+        case intro
+        case line(Int)
+        case instrumentalBreak
+    }
+
     let lines: [Line]
     let isSynced: Bool
 
@@ -104,9 +112,9 @@ struct Lyrics: Equatable, Sendable {
         return lines.isEmpty ? nil : Lyrics(lines: lines, isSynced: false)
     }
 
-    /// Returns the index of the active lyric line at `time`, or nil during intros
-    /// and instrumental breaks.
-    func activeLineIndex(at time: TimeInterval) -> Int? {
+    /// Returns where `time` falls in synced lyrics, or nil for plain lyrics or
+    /// non-finite times.
+    func position(at time: TimeInterval) -> Position? {
         guard isSynced, !lines.isEmpty, time.isFinite else { return nil }
         var low = 0
         var high = lines.count - 1
@@ -120,8 +128,17 @@ struct Lyrics: Equatable, Sendable {
                 high = mid - 1
             }
         }
-        guard let match, !lines[match].text.isEmpty else { return nil }
-        return match
+        guard let match else { return .intro }
+        return lines[match].text.isEmpty ? .instrumentalBreak : .line(match)
+    }
+
+    /// Returns the index of the active lyric line at `time`, or nil during intros
+    /// and instrumental breaks.
+    func activeLineIndex(at time: TimeInterval) -> Int? {
+        if case let .line(index) = position(at: time) {
+            return index
+        }
+        return nil
     }
 
     private static func decodeText(_ data: Data) -> String? {
@@ -169,15 +186,15 @@ struct Lyrics: Equatable, Sendable {
     private static func parseTimestamp(_ token: Substring) -> TimeInterval? {
         let parts = token.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2 || parts.count == 3,
-              !parts[0].isEmpty, parts[0].allSatisfy(\.isASCIIWholeDigit),
+              !parts[0].isEmpty, parts[0].allSatisfy(isASCIIDigit),
               let minutes = Double(parts[0])
         else { return nil }
 
         let seconds: Double
         let fraction: Double
         if parts.count == 3 {
-            guard !parts[1].isEmpty, parts[1].allSatisfy(\.isASCIIWholeDigit),
-                  !parts[2].isEmpty, parts[2].allSatisfy(\.isASCIIWholeDigit),
+            guard !parts[1].isEmpty, parts[1].allSatisfy(isASCIIDigit),
+                  !parts[2].isEmpty, parts[2].allSatisfy(isASCIIDigit),
                   let sec = Double(parts[1]), let frac = Double(parts[2])
             else { return nil }
             seconds = sec
@@ -185,12 +202,12 @@ struct Lyrics: Equatable, Sendable {
         } else {
             let secParts = parts[1].split(separator: ".", omittingEmptySubsequences: false)
             guard secParts.count == 1 || secParts.count == 2,
-                  !secParts[0].isEmpty, secParts[0].allSatisfy(\.isASCIIWholeDigit),
+                  !secParts[0].isEmpty, secParts[0].allSatisfy(isASCIIDigit),
                   let sec = Double(secParts[0])
             else { return nil }
             seconds = sec
             if secParts.count == 2 {
-                guard !secParts[1].isEmpty, secParts[1].allSatisfy(\.isASCIIWholeDigit),
+                guard !secParts[1].isEmpty, secParts[1].allSatisfy(isASCIIDigit),
                       let frac = Double(secParts[1])
                 else { return nil }
                 fraction = frac / pow(10, Double(secParts[1].count))
@@ -220,10 +237,8 @@ struct Lyrics: Equatable, Sendable {
         }
         return result
     }
-}
 
-extension Character {
-    fileprivate var isASCIIWholeDigit: Bool {
-        isASCII && isNumber
+    private static func isASCIIDigit(_ character: Character) -> Bool {
+        character.isASCII && character.isNumber
     }
 }

@@ -159,7 +159,7 @@ func loadMetadata(from url: URL, includeArtwork: Bool, includeLyrics: Bool = fal
                 break
             }
         }
-        if includeLyrics {
+        if includeLyrics, url.pathExtension.lowercased() != "flac" {
             var embeddedCandidates: [Lyrics?] = []
             for identifier in [AVMetadataIdentifier.iTunesMetadataLyrics, .id3MetadataUnsynchronizedLyric] {
                 if let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: identifier).first,
@@ -168,12 +168,12 @@ func loadMetadata(from url: URL, includeArtwork: Bool, includeLyrics: Bool = fal
                     embeddedCandidates.append(Lyrics.parse(value))
                 }
             }
-            if let assetLyrics = try? await asset.load(.lyrics) {
+            if embeddedCandidates.allSatisfy({ $0 == nil }), let assetLyrics = try? await asset.load(.lyrics) {
                 embeddedCandidates.append(Lyrics.parse(assetLyrics))
             }
             metadata.lyrics = Lyrics.preferred(embeddedCandidates)
         }
-    } else if includeLyrics, let assetLyrics = try? await asset.load(.lyrics) {
+    } else if includeLyrics, url.pathExtension.lowercased() != "flac", let assetLyrics = try? await asset.load(.lyrics) {
         metadata.lyrics = Lyrics.parse(assetLyrics)
     }
     if url.pathExtension.lowercased() == "flac" {

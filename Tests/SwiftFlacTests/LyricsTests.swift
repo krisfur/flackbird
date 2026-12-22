@@ -11,14 +11,20 @@ struct LyricsTests {
         #expect(lyrics.lines[0].time == 27.09)
         #expect(lyrics.lines[3].time == 50.5)
 
+        #expect(lyrics.position(at: 0) == .intro)
+        #expect(lyrics.position(at: 27.08) == .intro)
+        #expect(lyrics.position(at: 27.09) == .line(0))
+        #expect(lyrics.position(at: 31.88) == .line(0))
+        #expect(lyrics.position(at: 31.89) == .line(1))
+        // Instrumental break is distinct from the opening intro so repeat-one can tell them apart.
+        #expect(lyrics.position(at: 40.00) == .instrumentalBreak)
+        #expect(lyrics.position(at: 49.99) == .instrumentalBreak)
+        #expect(lyrics.position(at: 50.50) == .line(3))
+        #expect(lyrics.position(at: .nan) == nil)
+
         #expect(lyrics.activeLineIndex(at: 0) == nil)
-        #expect(lyrics.activeLineIndex(at: 27.08) == nil)
         #expect(lyrics.activeLineIndex(at: 27.09) == 0)
-        #expect(lyrics.activeLineIndex(at: 31.88) == 0)
-        #expect(lyrics.activeLineIndex(at: 31.89) == 1)
-        // Instrumental break clears the active line until singing resumes.
         #expect(lyrics.activeLineIndex(at: 40.00) == nil)
-        #expect(lyrics.activeLineIndex(at: 49.99) == nil)
         #expect(lyrics.activeLineIndex(at: 50.50) == 3)
         #expect(lyrics.activeLineIndex(at: .nan) == nil)
     }
