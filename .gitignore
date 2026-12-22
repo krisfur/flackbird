@@ -1,5 +1,8 @@
 .DS_Store
+.build/
 build/
+project.xcworkspace/
+xcshareddata/xcodecloud/
 xcuserdata/
 *.xcuserstate
 Music/
