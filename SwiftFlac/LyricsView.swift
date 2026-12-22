@@ -65,6 +65,7 @@ struct LyricsView: View {
             .padding(.top, 20)
             .padding(.bottom, 36)
         }
+        .id(lyrics)
         .modifier(LyricsFadeMask())
     }
 }

@@ -1,8 +1,8 @@
 import Foundation
 
 /// Parsed lyrics for a track, either timestamped (LRC) or plain text.
-struct Lyrics: Equatable, Sendable {
-    struct Line: Equatable, Sendable, Identifiable {
+struct Lyrics: Hashable, Sendable {
+    struct Line: Hashable, Sendable, Identifiable {
         let id: Int
         /// Timestamp in seconds for synced lyrics, nil for plain lyrics.
         let time: TimeInterval?
@@ -215,7 +215,8 @@ struct Lyrics: Equatable, Sendable {
                 fraction = 0
             }
         }
-        return minutes * 60 + seconds + fraction
+        let total = minutes * 60 + seconds + fraction
+        return total.isFinite ? total : nil
     }
 
     /// Removes enhanced-LRC inline word timestamps (`<mm:ss.xx>`) while leaving
