@@ -129,7 +129,8 @@ final class AudioRendererTransport: PlaybackTransport {
             isLoaded = true
             heldTime = min(heldTime, duration)
             onEvent?(.loaded(duration: duration))
-            // Feeding while paused makes Play instant.
+            // Prime even when paused, unless the loaded callback already started a seek.
+            guard generation == self.generation else { return }
             restart()
         case let .primed(generation):
             guard generation == self.generation else { return }
