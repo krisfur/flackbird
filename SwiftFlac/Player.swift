@@ -229,6 +229,10 @@ final class PlayerController {
         case let .loaded(duration):
             self.duration = duration
             consecutiveFailures = 0
+            // Play can arrive before a restored track's duration is known.
+            if isPlaying {
+                rewindIfFinished()
+            }
             updateNowPlayingInfo()
         case .ready:
             // Republish once a seek or repeat lands; the lock screen otherwise
@@ -309,8 +313,18 @@ final class PlayerController {
         saveSession()
     }
 
+    /// At the end of the queue the last track stays selected, but there
+    /// is no audio left to resume. Refill it only when Play is requested.
+    private func rewindIfFinished() {
+        guard duration > 0, currentTime >= duration else { return }
+        player.seek(to: 0)
+        currentTime = 0
+        saveSessionTime()
+    }
+
     private func resumePlayback() {
         guard currentTrack != nil else { return }
+        rewindIfFinished()
         let token = loadToken
         // Reflect the requested state immediately so Pause also works while
         // activation is pending. Audio starts only after activation succeeds.

@@ -33,6 +33,26 @@ struct PersistenceTests {
         #expect(restored.currentTrack == relocated[2])
     }
 
+    @Test(arguments: [false, true])
+    func playAfterRestoringAFinishedTrack(waitForLoad: Bool) async throws {
+        let store = try TestStore()
+        let tracks = testTracks(root: store.root)
+        let transport = FakeTransport()
+        let player = testPlayer(store, transport: transport)
+        store.defaults.set(tracks.map(\.url.path), forKey: "sessionQueuePaths")
+        store.defaults.set(tracks[2].url.path, forKey: "sessionTrackPath")
+        store.defaults.set(120, forKey: "sessionTime")
+        player.restoreSession(from: tracks)
+        if waitForLoad {
+            try await eventually { player.duration == 120 }
+        }
+        #expect(!player.isPlaying && player.currentTime == 120)
+        player.togglePlayPause()
+        try await eventually { player.duration == 120 && transport.plays == 1 }
+        #expect(transport.seeks == [0] && player.currentTime == 0)
+        #expect(store.defaults.double(forKey: "sessionTime") == 0)
+    }
+
     @Test func playbackPositionIsSavedEveryFewSecondsForRelaunch() throws {
         let store = try TestStore()
         let tracks = testTracks(root: store.root)

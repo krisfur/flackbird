@@ -28,6 +28,37 @@ struct PlaybackTests {
         #expect(player.currentTrack == tracks[2])
     }
 
+    @Test func playAfterQueueEndsRestartsTheLastTrack() async throws {
+        let store = try TestStore()
+        let transport = AudioRendererTransport()
+        transport.outputVolume = 0
+        let player = PlayerController(transport: transport, defaults: store.defaults, systemIntegration: false, activate: {})
+        let tracks = try ["sample.flac", "tagged.flac"].map { try Track(url: fixture($0)) }
+        player.play(tracks[1], in: tracks)
+        try await eventually { !player.isPlaying && player.currentTime == 2 }
+
+        player.togglePlayPause()
+        #expect(player.nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double == 0)
+        try await eventually { player.isPlaying && player.livePlaybackTime > 0.1 && player.livePlaybackTime < 2 }
+        #expect(player.currentTrack == tracks[1] && player.queue == tracks)
+        #expect(store.defaults.double(forKey: "sessionTime") == 0)
+        player.togglePlayPause()
+    }
+
+    @Test func playAfterPausingNearTheEndResumesInPlace() async throws {
+        let store = try TestStore()
+        let transport = FakeTransport()
+        let player = testPlayer(store, transport: transport)
+        let tracks = testTracks(root: store.root)
+        player.play(tracks[2], in: tracks)
+        try await eventually { player.duration == 120 && transport.plays == 1 }
+        transport.currentTime = 119.5
+        player.togglePlayPause()
+        player.togglePlayPause()
+        try await eventually { transport.plays == 2 }
+        #expect(transport.seeks.isEmpty && player.currentTime == 119.5)
+    }
+
     @Test func repeatAndShufflePreserveTheSelectedTrack() throws {
         let store = try TestStore()
         let transport = FakeTransport()
